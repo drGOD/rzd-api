@@ -80,6 +80,7 @@ def test_create_mcp_app_exposes_health_and_tools() -> None:
     assert {tool.name for tool in tools} == {
         "search_tickets",
         "find_stations",
+        "get_city_transport_hubs",
         "get_carriages",
         "get_train_availability",
         "get_minimal_prices",
@@ -90,7 +91,7 @@ def test_create_mcp_app_exposes_health_and_tools() -> None:
     http_app = server.build_http_app(app, token=None, rate_limit=60)
     response = request(http_app, path="/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "service": "rzd-api", "version": "3.1.0"}
+    assert response.json() == {"status": "ok", "service": "rzd-api", "version": "3.2.0"}
 
 
 class FakeRunApp:

@@ -5,14 +5,16 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from .config import Config
-from .exceptions import RzdSchemaError
+from .exceptions import RzdSchemaError, RzdValidationError
 from .models import (
+    Airport,
     CarGroup,
     CarImage,
     CarImagesResult,
     Carriage,
     CarriageResult,
     CarScheme,
+    CityTransportHubs,
     JsonObject,
     MinimalPrice,
     MinimalPricingResult,
@@ -37,6 +39,7 @@ class RzdApi:
         parsed_base_url = urlsplit(self.base_url)
         site_url = urlunsplit((parsed_base_url.scheme, parsed_base_url.netloc, "", "", ""))
         self.b2b_base_url = (config.b2b_base_url or f"{site_url}/apib2b/p").rstrip("/")
+        self._isdk_suggest_url = f"{site_url}/isdk/suggests"
         self.transport = transport or RzdTransport(config)
 
     def get_train_routes(
@@ -191,17 +194,11 @@ class RzdApi:
         transport_type: str,
         group_results: bool,
     ) -> list[Station]:
-        payload = self.transport.request_json(
-            "GET",
+        payload = self._get_station_suggestions(
             self.config.station_search_url or f"{self.base_url}/suggests",
-            params={
-                "Query": query,
-                "TransportType": transport_type,
-                "GroupResults": str(group_results).lower(),
-                "RailwaySortPriority": "true",
-                "SynonymOn": 1,
-                "Language": self.config.language,
-            },
+            query=query,
+            transport_type=transport_type,
+            group_results=group_results,
         )
         nodes = self._suggestion_nodes(payload)
         if not self._station_nodes_match_schema(nodes):
@@ -221,6 +218,145 @@ class RzdApi:
                 )
             ] = station
         return list(unique.values())
+
+    def get_city_transport_hubs(self, *, city: str, region_iso: str | None) -> CityTransportHubs:
+        language = self.config.language
+        nodes = self._get_city_suggestions(city, language)
+        cities = self._matching_cities(city, region_iso, nodes)
+        russian_nodes = nodes
+        if language == "en" and nodes:
+            russian_nodes = self._get_city_suggestions(city, "ru")
+            cities = cities or self._matching_cities(city, region_iso, russian_nodes)
+        elif not cities and nodes:
+            cities = self._matching_cities(city, region_iso, self._get_city_suggestions(city, "en"))
+        if not cities:
+            return CityTransportHubs()
+        if len(cities) > 1:
+            regions = sorted({str(node.get("RegionISO") or "unknown") for node in cities.values()})
+            raise RzdValidationError(
+                f"Ambiguous city {city!r} ({', '.join(regions)}). Specify region_iso."
+            )
+
+        city_id, locality = next(iter(cities.items()))
+        # RZD matches more railway nodes when queried by the city's Russian name.
+        russian_name = next(
+            (
+                name
+                for node in russian_nodes
+                if "locality" in node["Types"]
+                and self._string(node, "CityId") == city_id
+                and (name := self._string(node, "Name", "NameRu"))
+            ),
+            city,
+        )
+        if russian_name.casefold() != city.casefold():
+            nodes = self._get_city_suggestions(russian_name, language)
+        hubs = [
+            node
+            for node in nodes
+            if self._string(node, "CityId") == city_id and "locality" not in node["Types"]
+        ]
+        railway_stations = self._city_railway_stations(locality, hubs)
+        airports: dict[str, Airport] = {}
+        for node in hubs:
+            if "avia" not in node["Types"]:
+                continue
+            iata_code = self._station_codes(node).get("Avia")
+            if iata_code is not None and not isinstance(iata_code, str):
+                raise RzdSchemaError("Station Codes.Avia must be a string.")
+            name = self._string(node, "Name", "NameRu")
+            if name and iata_code:
+                airports.setdefault(
+                    iata_code,
+                    Airport(
+                        name=name,
+                        iata_code=iata_code,
+                        city_id=city_id,
+                        node_id=self._string(node, "NodeId"),
+                        raw=node,
+                    ),
+                )
+        return CityTransportHubs(
+            railway_stations=railway_stations, airports=list(airports.values())
+        )
+
+    def _get_city_suggestions(self, city: str, language: str) -> list[JsonObject]:
+        payload = self._get_station_suggestions(
+            self._isdk_suggest_url,
+            query=city,
+            transport_type="rail,suburban,avia",
+            group_results=False,
+            language=language,
+        )
+        endpoint = "ISDK suggests"
+        nodes = self._object_list(
+            self._object_payload(payload, endpoint), "transport_node_suggests", endpoint
+        )
+        if any(not isinstance(node.get("Types"), list) for node in nodes):
+            raise RzdSchemaError("ISDK suggestion Types must be a list.")
+        return nodes
+
+    def _get_station_suggestions(
+        self,
+        url: str,
+        *,
+        query: str,
+        transport_type: str,
+        group_results: bool,
+        language: str | None = None,
+    ) -> JsonPayload:
+        return self.transport.request_json(
+            "GET",
+            url,
+            params={
+                "Query": query,
+                "TransportType": transport_type,
+                "GroupResults": str(group_results).lower(),
+                "RailwaySortPriority": "true",
+                "SynonymOn": 1,
+                "Language": language or self.config.language,
+            },
+        )
+
+    @classmethod
+    def _matching_cities(
+        cls, city: str, region_iso: str | None, nodes: list[JsonObject]
+    ) -> dict[str, JsonObject]:
+        normalized_city = city.casefold().replace("ё", "е")
+        localities = {
+            city_id: node
+            for node in nodes
+            if "locality" in node["Types"]
+            and (name := cls._string(node, "Name", "NameRu"))
+            and name.casefold().replace("ё", "е") == normalized_city
+            and (region_iso is None or node.get("RegionISO") == region_iso)
+            and (city_id := cls._string(node, "CityId"))
+        }
+        cities = {
+            city_id: node
+            for city_id, node in localities.items()
+            if node.get("SubType") in ("Город", "City")
+        }
+        return cities or localities
+
+    @classmethod
+    def _city_railway_stations(cls, locality: JsonObject, hubs: list[JsonObject]) -> list[Station]:
+        # The city has a separate Stations list that also includes commuter stops.
+        codes = cls._station_codes(locality)
+        passenger_codes = set(str(codes.get("Cbdpr") or "").split(",")) - {""}
+        railway_codes = {
+            code
+            for key in ("Railway", "ForeignRailway", "Movista")
+            for code in str(codes.get(key) or "").split(",")
+            if code
+        }
+        stations: dict[str, Station] = {}
+        for station in cls._parse_station_nodes(
+            node for node in hubs if "railway" in node["Types"]
+        ):
+            if str(station.codes.get("Cbdpr")) in passenger_codes or station.code in railway_codes:
+                stations.setdefault(station.code, station)
+        return list(stations.values())
 
     def get_carriages(
         self,

@@ -18,6 +18,7 @@ from .models import (
     CarImagesResult,
     CarriageResult,
     CarScheme,
+    CityTransportHubs,
     MinimalPricingResult,
     RoundTripResult,
     RoundTripSearchResult,
@@ -177,6 +178,18 @@ class RzdClient:
             while len(self._station_cache) > self.config.station_cache_size:
                 self._station_cache.popitem(last=False)
         return stations
+
+    def get_city_transport_hubs(
+        self, city: str, *, region_iso: str | None = None
+    ) -> CityTransportHubs:
+        """Find passenger railway terminals and airports serving a named city."""
+        self._ensure_open()
+        city = city.strip()
+        if len(city) < 2:
+            raise RzdValidationError("City name must contain at least two characters.")
+        return self._api.get_city_transport_hubs(
+            city=city, region_iso=region_iso.strip().upper() if region_iso else None
+        )
 
     def get_train_availability(
         self,

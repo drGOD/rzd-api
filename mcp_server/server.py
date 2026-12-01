@@ -65,6 +65,19 @@ def find_stations(
         )
 
 
+def get_city_transport_hubs(
+    city: str,
+    region_iso: str | None = None,
+    include_raw: bool = False,
+) -> dict[str, Any]:
+    """Get railway terminals and airports serving a city. Use region_iso for same-named cities."""
+    with RzdClient() as client:
+        return serialize(
+            client.get_city_transport_hubs(city, region_iso=region_iso),
+            include_raw=include_raw,
+        )
+
+
 def get_carriages(
     from_station: str,
     to_station: str,
@@ -222,6 +235,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> Any:
     )
     app.tool()(search_tickets)
     app.tool()(find_stations)
+    app.tool()(get_city_transport_hubs)
     app.tool()(get_carriages)
     app.tool()(get_train_availability)
     app.tool()(get_minimal_prices)
@@ -231,7 +245,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> Any:
 
     @app.custom_route("/health", methods=["GET"], include_in_schema=False)
     async def health(_: Request) -> JSONResponse:
-        return JSONResponse({"status": "ok", "service": "rzd-api", "version": "3.1.0"})
+        return JSONResponse({"status": "ok", "service": "rzd-api", "version": "3.2.0"})
 
     return app
 

@@ -31,11 +31,14 @@ def test_container_mcp_initialize_and_tools() -> None:
             tools = await session.list_tools()
             call_result = await session.call_tool("find_stations", {"query": "x"})
             assert call_result.isError is True
+            call_result = await session.call_tool("get_city_transport_hubs", {"city": "x"})
+            assert call_result.isError is True
             return {tool.name for tool in tools.tools}
 
     assert anyio.run(run) == {
         "search_tickets",
         "find_stations",
+        "get_city_transport_hubs",
         "get_carriages",
         "get_train_availability",
         "get_minimal_prices",

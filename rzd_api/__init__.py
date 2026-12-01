@@ -11,12 +11,14 @@ from .exceptions import (
     RzdValidationError,
 )
 from .models import (
+    Airport,
     CarGroup,
     CarImage,
     CarImagesResult,
     Carriage,
     CarriageResult,
     CarScheme,
+    CityTransportHubs,
     MinimalPrice,
     MinimalPricingResult,
     RoundTripResult,
@@ -32,12 +34,14 @@ from .models import (
 )
 
 __all__ = [
+    "Airport",
     "CarGroup",
     "CarImage",
     "CarImagesResult",
     "CarScheme",
     "Carriage",
     "CarriageResult",
+    "CityTransportHubs",
     "Config",
     "MinimalPrice",
     "MinimalPricingResult",

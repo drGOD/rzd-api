@@ -23,11 +23,16 @@ def test_stdio_protocol_initialize_list_and_call() -> None:
             tools = await session.list_tools()
             call_result = await session.call_tool("find_stations", {"query": "x"})
             assert call_result.isError is True
+            hubs_tool = next(tool for tool in tools.tools if tool.name == "get_city_transport_hubs")
+            assert hubs_tool.inputSchema["required"] == ["city"]
+            call_result = await session.call_tool("get_city_transport_hubs", {"city": "x"})
+            assert call_result.isError is True
             return {tool.name for tool in tools.tools}
 
     assert anyio.run(run) == {
         "search_tickets",
         "find_stations",
+        "get_city_transport_hubs",
         "get_carriages",
         "get_train_availability",
         "get_minimal_prices",

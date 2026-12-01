@@ -11,6 +11,7 @@ from rzd_api import (
     RoundTripSearchResult,
     RzdClient,
     RzdSchemaError,
+    RzdValidationError,
     Station,
     TrainSearchResult,
 )
@@ -86,6 +87,130 @@ def test_station_deduplication_preserves_distinct_suburban_codes() -> None:
     )
     result = api.find_stations(query="Город", transport_type="rail,suburban", group_results=True)
     assert len(result) == 2
+
+
+def test_city_transport_hubs_use_city_links_and_passenger_station_codes() -> None:
+    city = suggestion(
+        Types=["locality", "railway", "avia"],
+        RegionISO="RU-CU",
+        Codes={"Railway": "2060600", "Cbdpr": "5389,5390", "Avia": "CSY"},
+    )
+    airport = suggestion(Types=["avia"], SubType=None, NodeId="airport-node", Codes={"Avia": "CSY"})
+    station = suggestion(
+        Types=["railway"],
+        SubType=None,
+        NodeId="station-node",
+        Codes={"Railway": "2060620", "Cbdpr": "5389"},
+    )
+    api, transport = make_api(
+        {
+            "transport_node_suggests": [
+                suggestion(Types=["locality"], SubType="Деревня", CityId="village-node"),
+                city,
+                airport,
+                airport,
+                suggestion(Types=["avia"], CityId="other-city", Codes={"Avia": "OTHER"}),
+                station,
+                station,
+                {**station, "Types": ["boat"], "Codes": {"Railway": "999", "Cbdpr": "5390"}},
+                {**station, "Name": "Чебоксары Тур", "Codes": {"Railway": "2060699"}},
+                {**station, "Name": "Чебоксары-Сорт.", "Codes": {"Railway": "9", "Cbdpr": "9"}},
+            ],
+        }
+    )
+
+    with RzdClient(_api=api) as client:
+        result = client.get_city_transport_hubs("  чЕбоксары  ")
+
+    assert [(item.name, item.code) for item in result.railway_stations] == [
+        ("Чебоксары", "2060620")
+    ]
+    assert [(item.name, item.iata_code) for item in result.airports] == [("Чебоксары", "CSY")]
+    assert result.airports[0].node_id == "airport-node"
+    assert transport.calls[0]["url"] == "https://ticket.rzd.ru/isdk/suggests"
+    assert transport.calls[0]["params"]["Query"] == "чЕбоксары"
+    assert transport.calls[0]["params"]["TransportType"] == "rail,suburban,avia"
+    assert transport.calls[0]["params"]["GroupResults"] == "false"
+
+
+def test_city_transport_hubs_disambiguates_by_region() -> None:
+    nodes = {
+        "transport_node_suggests": [
+            suggestion(Types=["locality", "railway"], RegionISO="RU-CU"),
+            suggestion(Types=["locality"], CityId="other-city", RegionISO="RU-ME", Codes={}),
+            suggestion(Types=["avia"], CityId="other-city", SubType=None, Codes={"Avia": "ABC"}),
+        ],
+    }
+    api, _ = make_api(nodes, nodes, nodes, nodes)
+
+    with RzdClient(_api=api) as client:
+        with pytest.raises(RzdValidationError, match="RU-CU, RU-ME"):
+            client.get_city_transport_hubs("Чебоксары")
+        result = client.get_city_transport_hubs("Чебоксары", region_iso=" ru-me ")
+        missing = client.get_city_transport_hubs("Чебокс")
+        with pytest.raises(RzdValidationError, match="City name"):
+            client.get_city_transport_hubs(" ")
+
+    assert result.railway_stations == []
+    assert [item.iata_code for item in result.airports] == ["ABC"]
+    assert missing.to_dict() == {"railway_stations": [], "airports": []}
+
+
+def test_city_transport_hubs_use_city_railway_code_without_suburban_codes() -> None:
+    city = suggestion(Types=["locality", "railway"], Codes={"Railway": "2060620"})
+    station = suggestion(Types=["railway"], SubType=None, Codes={"Railway": "2060620"})
+    api, _ = make_api({"transport_node_suggests": [city, station]})
+
+    with RzdClient(_api=api) as client:
+        result = client.get_city_transport_hubs("Чебоксары")
+
+    assert [item.code for item in result.railway_stations] == ["2060620"]
+    assert result.airports == []
+
+
+@pytest.mark.parametrize(
+    ("city", "language", "requests"),
+    [
+        ("Cheboksary", "ru", [("Cheboksary", "ru"), ("Cheboksary", "en"), ("Чебоксары", "ru")]),
+        ("Cheboksary", "en", [("Cheboksary", "en"), ("Cheboksary", "ru"), ("Чебоксары", "en")]),
+        ("Чебоксары", "en", [("Чебоксары", "en"), ("Чебоксары", "ru")]),
+    ],
+)
+def test_city_transport_hubs_query_russian_name_for_localized_results(
+    city: str, language: str, requests: list[tuple[str, str]]
+) -> None:
+    payloads = []
+    for query, request_language in requests:
+        city_name = "Чебоксары" if request_language == "ru" else "Cheboksary"
+        locality = suggestion(Name=city_name, Types=["locality", "railway", "avia"])
+        nodes = [locality]
+        if query == "Чебоксары":
+            nodes.append(suggestion(Name=city_name, Types=["railway"], SubType=None))
+        payloads.append({"transport_node_suggests": nodes})
+    api, transport = make_api(*payloads)
+    api.config.language = language
+
+    with RzdClient(_api=api) as client:
+        result = client.get_city_transport_hubs(city)
+
+    assert [item.name for item in result.railway_stations] == [
+        "Чебоксары" if language == "ru" else "Cheboksary"
+    ]
+    assert [
+        (call["params"]["Query"], call["params"]["Language"]) for call in transport.calls
+    ] == requests
+
+
+@pytest.mark.parametrize(
+    "airport",
+    [suggestion(Codes={"Avia": "ABC"}), suggestion(Types=["avia"], Codes={"Avia": ["ABC"]})],
+)
+def test_malformed_city_transport_hub_response_is_not_empty(airport: dict[str, Any]) -> None:
+    city = suggestion(Types=["locality", "avia"])
+    api, _ = make_api({"transport_node_suggests": [city, airport]})
+
+    with RzdClient(_api=api) as client, pytest.raises(RzdSchemaError):
+        client.get_city_transport_hubs("Чебоксары")
 
 
 def test_search_preserves_partial_even_with_no_trains() -> None:

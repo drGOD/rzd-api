@@ -8,7 +8,15 @@ import pytest
 
 from mcp_server import server
 from mcp_server.serialization import serialize
-from rzd_api import CarGroup, CarriageResult, TrainRoute, TrainSearchResult
+from rzd_api import (
+    Airport,
+    CarGroup,
+    CarriageResult,
+    CityTransportHubs,
+    Station,
+    TrainRoute,
+    TrainSearchResult,
+)
 
 
 def train() -> TrainRoute:
@@ -108,9 +116,31 @@ def test_mcp_search_can_return_completeness_without_raw(monkeypatch: pytest.Monk
     assert "raw" not in compact
 
 
+def test_mcp_city_transport_hubs_returns_both_lists(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = CityTransportHubs(
+        railway_stations=[Station("Московский вокзал", "2004001", raw={"Name": "Санкт-Петербург"})],
+        airports=[Airport("Пулково", "LED", "city-id", raw={"Name": "Пулково"})],
+    )
+
+    def get_hubs(self: Any, city: str, *, region_iso: str | None) -> CityTransportHubs:
+        assert city == "Санкт-Петербург"
+        assert region_iso == "RU-SPE"
+        return result
+
+    monkeypatch.setattr(server.RzdClient, "get_city_transport_hubs", get_hubs)
+    compact = server.get_city_transport_hubs("Санкт-Петербург", region_iso="RU-SPE")
+    assert compact["railway_stations"][0]["code"] == "2004001"
+    assert compact["airports"][0]["iata_code"] == "LED"
+    assert '"raw":' not in json.dumps(compact)
+    assert (
+        server.get_city_transport_hubs("Санкт-Петербург", region_iso="RU-SPE", include_raw=True)
+        == result.to_dict()
+    )
+
+
 def test_mcp_publishes_raw_opt_in_on_every_tool() -> None:
     tools = anyio.run(server.create_mcp_app().list_tools)
-    assert len(tools) == 8
+    assert len(tools) == 9
     for tool in tools:
         assert tool.inputSchema["properties"]["include_raw"]["default"] is False
     search = next(tool for tool in tools if tool.name == "search_tickets")
