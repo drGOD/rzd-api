@@ -30,6 +30,21 @@ class Station(ModelMixin):
 
 
 @dataclass(slots=True)
+class Airport(ModelMixin):
+    name: str
+    iata_code: str
+    city_id: str
+    node_id: str | None = None
+    raw: JsonObject = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class CityTransportHubs(ModelMixin):
+    railway_stations: list[Station] = field(default_factory=list)
+    airports: list[Airport] = field(default_factory=list)
+
+
+@dataclass(slots=True)
 class CarGroup(ModelMixin):
     car_type: str | None
     min_price: float | None

@@ -90,3 +90,38 @@ def test_live_isdk_station_contract() -> None:
         assert stations
         assert all(station.code and station.node_id for station in stations)
         assert any(station.timezone for station in stations)
+
+
+@pytest.mark.parametrize(
+    ("city", "railway_codes", "iata_codes"),
+    [
+        (
+            "Москва",
+            {
+                "2000001",
+                "2000002",
+                "2000003",
+                "2000005",
+                "2000006",
+                "2000007",
+                "2000008",
+                "2000009",
+                "2001025",
+                "2006004",
+            },
+            {"SVO", "DME", "VKO", "ZIA"},
+        ),
+        (
+            "Санкт-Петербург",
+            {"2004001", "2004003", "2004004", "2004005", "2004006"},
+            {"LED"},
+        ),
+    ],
+)
+def test_live_city_transport_hubs(city: str, railway_codes: set[str], iata_codes: set[str]) -> None:
+    with RzdClient(live_config()) as client:
+        hubs = client.get_city_transport_hubs(city)
+
+    assert {station.code for station in hubs.railway_stations} == railway_codes
+    assert {airport.iata_code for airport in hubs.airports} == iata_codes
+    assert len({hub.city_id for hub in [*hubs.railway_stations, *hubs.airports]}) == 1

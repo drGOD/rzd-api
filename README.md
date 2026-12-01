@@ -11,6 +11,7 @@ endpoint и схема ответов могут изменяться без п�
 
 - поиск прямых поездов в одну сторону и туда-обратно;
 - поиск станций по названию и синонимам;
+- поиск ж/д вокзалов и аэропортов по названию города;
 - календарь доступности и минимальные цены по датам;
 - информация о вагонах, местах, схемах, изображениях и станциях маршрута;
 - dataclass-модели с полным исходным объектом в `raw`;
@@ -68,6 +69,7 @@ with RzdClient() as client:
 | `search_tickets(...)` | `list[TrainRoute]` или `RoundTripResult` |
 | `search_tickets_detailed(...)` | `TrainSearchResult` или `RoundTripSearchResult` |
 | `find_stations(query, ...)` | `list[Station]` |
+| `get_city_transport_hubs(city, *, region_iso=None)` | `CityTransportHubs` |
 | `resolve_station_code(station)` | код станции |
 | `get_carriages(...)` | `CarriageResult` |
 | `get_train_availability(...)` | `TrainAvailabilityResult` |
@@ -129,6 +131,22 @@ pricing endpoint не поддерживает маршруты с переса�
 прежний `/api/v1/suggests`; для ISDK задайте
 `Config(station_search_url="https://ticket.rzd.ru/isdk/suggests")`.
 
+`get_city_transport_hubs()` обращается к ISDK и возвращает два списка.
+`railway_stations` содержит пассажирские ж/д узлы, для которых в ответе РЖД есть
+код станции, связанный с карточкой города. `airports` содержит отдельные аэропорты
+с кодами IATA, которые РЖД относит к городу, в том числе за его границами.
+
+```python
+with RzdClient() as client:
+    hubs = client.get_city_transport_hubs("Москва")
+    stations = [(station.name, station.code) for station in hubs.railway_stations]
+    airports = [(airport.name, airport.iata_code) for airport in hubs.airports]
+```
+
+Для одноимённых городов укажите `region_iso` из сообщения об ошибке, например
+`"RU-IVA"` для Иванова. Если совпадений по названию нет, оба списка пусты.
+Состав списков зависит от каталога РЖД.
+
 ### Конфигурация
 
 ```python
@@ -171,16 +189,20 @@ station-not-found и ambiguous-station.
 docker run --rm -i \
   --mount type=bind,src=/absolute/path/ca-bundle.pem,dst=/run/rzd-ca.pem,readonly \
   -e RZD_CA_BUNDLE=/run/rzd-ca.pem \
-  -e MCP_TRANSPORT=stdio rzd-api:3.1.0
+  -e MCP_TRANSPORT=stdio rzd-api:3.2.0
 ```
 
 TLS/HTTP/transport errors остаются исключениями, а не пустым результатом поиска.
 
 ## MCP
 
-Инструменты: `search_tickets`, `find_stations`, `get_carriages`,
+Инструменты: `search_tickets`, `find_stations`, `get_city_transport_hubs`, `get_carriages`,
 `get_train_availability`, `get_minimal_prices`, `get_car_scheme`,
 `get_car_images`, `get_route_stations`.
+
+Инструмент `get_city_transport_hubs` принимает `{"city": "Москва"}` и возвращает
+объект со списками `railway_stations` и `airports`. Для одноимённых городов
+можно передать `region_iso`.
 
 Все tools по умолчанию исключают `raw` на всех уровнях ответа. Передайте
 `include_raw=true`, если нужны исходные поля РЖД. Python-модели и их `to_dict()`
